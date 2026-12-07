@@ -53,7 +53,9 @@ def _hex(value, width):
 
 
 def _hex_any(value, limit=None):
-    if not isinstance(value, str) or not value.isascii():
+    if not isinstance(value, str):
+        raise ValueError(ERROR)
+    if not value.isascii():
         raise ValueError(ERROR)
     if len(value) % 2:
         raise ValueError(ERROR)
@@ -91,14 +93,14 @@ def parse_object(obj):
     """Fold one DOE data object header and payload."""
     if not isinstance(obj, dict) or set(obj) != OBJECT_FIELDS:
         raise ValueError(ERROR)
-    vendor = _hex(str(obj["vendor"]).lower(), 4)
+    vendor = _hex(obj["vendor"], 4)
     kind = _hex(obj["type"], 2)
     if kind not in OBJECT_TYPES:
         raise ValueError(ERROR)
     instance = _hex(obj["instance"], 2)
     payload = _hex_any(obj["payload"], MAX_PAYLOAD * 2)
     total = HEADER_BYTES + len(payload) // 2
-    if total > MAX_OBJECT:
+    if total > MAX_OBJECT or total % 4:
         raise ValueError(ERROR)
     return {
         "vendor": vendor,
@@ -121,8 +123,10 @@ def parse_digests(entries, algo="sha256"):
     seen = set()
     for entry in entries:
         _hex(entry, width)
+        if entry in seen:
+            raise ValueError(ERROR)
         seen.add(entry)
-    return {"algo": algo, "digests": list(entries)}
+    return {"algo": algo, "digests": sorted(entries)}
 
 
 def parse_chain(entries):
@@ -139,12 +143,14 @@ def parse_chain(entries):
         index = entry["index"]
         if isinstance(index, bool) or not isinstance(index, int):
             raise ValueError(ERROR)
+        if index != position:
+            raise ValueError(ERROR)
         der = _hex_any(entry["der"], MAX_DER)
         if not MIN_DER <= len(der) <= MAX_DER:
             raise ValueError(ERROR)
         total += len(der) // 2
         chain.append(der)
-    if total >= CHAIN_LIMIT:
+    if total > CHAIN_LIMIT:
         raise ValueError(ERROR)
     return {"chain": chain, "size": total}
 
@@ -158,7 +164,7 @@ def transcript(case):
         raise ValueError(ERROR)
     digests = parse_digests(case["digests"], case["algo"])
     slot = _slot(case["slot"])
-    if slot >= len(digests["digests"]) - 1:
+    if slot >= len(digests["digests"]):
         raise ValueError(ERROR)
     challenge = _hex(case["challenge"], 32)
     return "|".join(
@@ -167,8 +173,8 @@ def transcript(case):
             obj["type"],
             obj["instance"],
             case["algo"],
-            challenge,
             digests["digests"][slot],
+            challenge,
             "%02x" % slot,
         )
     )
@@ -186,7 +192,7 @@ def _reject(stage, reason):
         "stage": stage,
         "reason": reason,
         "stages": list(STAGES[: STAGES.index(stage) + 1]),
-        "slot": 0,
+        "slot": -1,
         "digest": "",
         "binding": "",
         "confirmed": False,
@@ -216,7 +222,6 @@ def run_attest(request, policy=DEFAULT_POLICY):
         chain = parse_chain(request["chain"])
     except (ValueError, TypeError):
         return _reject("certificate", "certificate_invalid")
-    request["slot"] = slot
     case = {
         "object": request["object"],
         "algo": request["algo"],
